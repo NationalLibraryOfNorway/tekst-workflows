@@ -86,13 +86,6 @@ runs:
         echo "MAVEN_VERSION=$MAVEN_VERSION" >> "$GITHUB_ENV"
         echo "MAVEN_MAJOR=$MAVEN_MAJOR" >> "$GITHUB_ENV"
 
-    - name: Install prerequisites
-      shell: bash
-      run: |
-        set -euo pipefail
-        sudo apt-get update -y
-        sudo apt-get install -y wget
-
     - name: Install Maven
       shell: bash
       run: |
@@ -101,11 +94,28 @@ runs:
         MVN_VER="${{ steps.resolve.outputs.maven_version }}"
         MVN_MAJOR="${{ steps.resolve.outputs.maven_major }}"
 
-        # downloads.apache.org only keeps the current patch of each line; older pinned versions live in the archive.
-        wget "https://downloads.apache.org/maven/maven-${MVN_MAJOR}/${MVN_VER}/binaries/apache-maven-${MVN_VER}-bin.tar.gz" \
-          || wget "https://archive.apache.org/dist/maven/maven-${MVN_MAJOR}/${MVN_VER}/binaries/apache-maven-${MVN_VER}-bin.tar.gz"
-        tar xzf "apache-maven-${MVN_VER}-bin.tar.gz"
-        sudo mv "apache-maven-${MVN_VER}" /opt/
+        # The runner image has the newest Maven 3.x on PATH, and pinned versions in the tool cache at the
+        # path nasa-workflows' setup-java-maven-and-cache uses. Reuse either when it has the version we resolved.
+        PATH_MVN_INFO="$(mvn -v 2>/dev/null || true)"
+        PATH_MVN_VER="$(sed -n 's/^Apache Maven \([0-9.]*\).*/\1/p' <<< "$PATH_MVN_INFO")"
+        PREINSTALLED_HOME=""
+        if [ "$PATH_MVN_VER" = "$MVN_VER" ]; then
+          PREINSTALLED_HOME="$(sed -n 's/^Maven home: //p' <<< "$PATH_MVN_INFO")"
+        elif [ -n "${RUNNER_TOOL_CACHE:-}" ] && [ -x "${RUNNER_TOOL_CACHE}/maven-artifactory/${MVN_VER}/bin/mvn" ]; then
+          PREINSTALLED_HOME="${RUNNER_TOOL_CACHE}/maven-artifactory/${MVN_VER}"
+        fi
+
+        if [ -n "$PREINSTALLED_HOME" ] && [ -d "$PREINSTALLED_HOME" ]; then
+          # Copy instead of using it in place, so the mirror config below doesn't change the runner's own Maven.
+          echo "Using Maven ${MVN_VER} preinstalled on the runner at ${PREINSTALLED_HOME}"
+          sudo cp -r "$PREINSTALLED_HOME" "/opt/apache-maven-${MVN_VER}"
+        else
+          # downloads.apache.org only keeps the current patch of each line; older pinned versions live in the archive.
+          wget "https://downloads.apache.org/maven/maven-${MVN_MAJOR}/${MVN_VER}/binaries/apache-maven-${MVN_VER}-bin.tar.gz" \
+            || wget "https://archive.apache.org/dist/maven/maven-${MVN_MAJOR}/${MVN_VER}/binaries/apache-maven-${MVN_VER}-bin.tar.gz"
+          tar xzf "apache-maven-${MVN_VER}-bin.tar.gz"
+          sudo mv "apache-maven-${MVN_VER}" /opt/
+        fi
         sudo ln -sf "/opt/apache-maven-${MVN_VER}/bin/mvn" /usr/local/bin/mvn
         echo "PATH=/opt/apache-maven-${MVN_VER}/bin:$PATH" >> "$GITHUB_ENV"
         mvn -v
